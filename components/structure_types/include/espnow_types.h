@@ -11,8 +11,6 @@ typedef enum {
   MSG_TYPE_FWD = 0x03,
   MSG_TYPE_ACK = 0x04,
   MSG_TYPE_INFO = 0x05,
-  MSG_TYPE_PING = 0x06,
-  MSG_TYPE_PONG = 0x07
 } msg_type_t;
 
 typedef struct {

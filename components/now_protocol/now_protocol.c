@@ -19,20 +19,17 @@
 
 #include "now_protocol.h"
 
-#include "data_serialize.h"
+#include "button_handler.h"
+#include "espnow_message_handler.h"
 #include "espnow_types.h"
 #include "global_var.h"
 #include "logger.h"
+
 /* ===================== CONFIG ===================== */
 
 #define TAG "now_protocol.c"
 
-#define LED_GPIO GPIO_NUM_2
-#define BUTTON_GPIO GPIO_NUM_0
-
 #define ESPNOW_CHANNEL 6
-
-#define DEFAULT_TTL 10
 
 /* ===================== GLOBAL ===================== */
 
@@ -40,24 +37,8 @@ static QueueHandle_t rx_queue;
 static QueueHandle_t tx_queue;
 
 static uint32_t alarm_counter = 1;
-static uint32_t info_counter = 1;
-static uint32_t ping_counter = 1;
 static uint32_t discovery_counter = 1;
 static bool led = false;
-
-static void blink_led(int n, int d) {
-  while (n--) {
-    gpio_set_level(LED_GPIO, 1);
-    vTaskDelay(pdMS_TO_TICKS(d));
-    gpio_set_level(LED_GPIO, 0);
-    vTaskDelay(pdMS_TO_TICKS(d));
-  }
-}
-
-static void turn_on_off_led(bool on_off) {
-  uint32_t level = on_off ? 1 : 0;
-  gpio_set_level(LED_GPIO, level);
-}
 
 /* ===================== NEW PEER LIVENESS FEATURE ===================== */
 
@@ -221,20 +202,12 @@ void forward(espnow_msg_t *msg) {
   if (msg->ttl == 0)
     return;
 
-  //   uint8_t final_dest[6];
-
-  //   if (!get_dest_mac_from_json(msg->data, final_dest)) {
-  //     ESP_LOGW(TAG, "JSON Could not parse destination");
-  //     return;
-  //   }
-
   espnow_msg_t fwd = *msg;
   fwd.ttl--;
   fwd.forwarded = true;
   memcpy(fwd.src_mac, my_mac, 6);
 
   for (int i = 0; i < MAX_PEERS; i++) {
-
     if (!peers[i].active)
       continue;
 
@@ -245,7 +218,6 @@ void forward(espnow_msg_t *msg) {
     memcpy(fwd.dest_mac, peers[i].mac, 6);
 
     xQueueSend(tx_queue, &fwd, 0);
-    // log_msg("FWD", &fwd);
   }
 }
 
@@ -261,7 +233,6 @@ static void espnow_rx_task(void *arg) {
     update_peer_last_seen(msg.src_mac);
 
     for (int i = 0; i < MAX_PEERS; i++) {
-
       if (!peers[i].active)
         continue;
 
@@ -283,12 +254,8 @@ static void espnow_rx_task(void *arg) {
     if (msg.type == MSG_TYPE_DISCOVERY) {
       add_peer(msg.src_mac);
     }
-    //  else {
-    //   log_msg("RX", &msg);
-    // }
 
-    if (msg.type != MSG_TYPE_ACK && msg.type != MSG_TYPE_PING &&
-        msg.type != MSG_TYPE_PONG) {
+    if (msg.type != MSG_TYPE_ACK) {
       if (msg_seen(&msg)) {
         ESP_LOGI(TAG, "DROPPING MESSAGE %lu", msg.msg_id);
         continue;
@@ -311,15 +278,8 @@ static void espnow_rx_task(void *arg) {
       } else {
         blink_led(1, 40);
       }
-
       // Send ACK back to sender
-      espnow_msg_t ack = {0};
-      memcpy(ack.origin_mac, msg.origin_mac, 6);
-      memcpy(ack.src_mac, my_mac, 6);
-      memcpy(ack.data, msg.data, sizeof(msg.data));
-      memcpy(ack.dest_mac, msg.src_mac, 6);
-      ack.msg_id = msg.msg_id;
-      ack.type = MSG_TYPE_ACK;
+      espnow_msg_t ack = get_ack_message(msg);
       xQueueSend(tx_queue, &ack, 0);
 
       forward(&msg);
@@ -328,21 +288,6 @@ static void espnow_rx_task(void *arg) {
 
     case MSG_TYPE_INFO: {
       forward(&msg);
-      break;
-    }
-
-    case MSG_TYPE_PING: {
-      espnow_msg_t pong = {0};
-
-      memcpy(pong.origin_mac, my_mac, 6);
-      memcpy(pong.src_mac, my_mac, 6);
-      memcpy(pong.dest_mac, msg.src_mac, 6);
-
-      pong.msg_id = msg.msg_id;
-      pong.type = MSG_TYPE_PONG;
-
-      // xQueueSend(tx_queue, &pong, 0);
-      espnow_send_checked(pong.dest_mac, &pong); // SEND DIRECTLY
       break;
     }
 
@@ -407,14 +352,6 @@ static void espnow_tx_task(void *arg) {
         }
         break;
 
-      case MSG_TYPE_PING:
-        espnow_send_checked(msg.dest_mac, &msg);
-        break;
-
-      case MSG_TYPE_PONG:
-        espnow_send_checked(msg.dest_mac, &msg);
-        break;
-
       default:
         ESP_LOGI(TAG, "Unidentified TYPE: %u", msg.type);
         break;
@@ -427,62 +364,9 @@ static void espnow_tx_task(void *arg) {
 
 static void discovery_task(void *arg) {
   while (1) {
-    espnow_msg_t msg = {0};
-    memcpy(msg.origin_mac, my_mac, 6);
-    memcpy(msg.src_mac, my_mac, 6);
-    memcpy(msg.dest_mac, ESPNOW_BROADCAST_MAC, 6);
-    msg.msg_id = discovery_counter++;
-    msg.ttl = DEFAULT_TTL;
-    msg.type = MSG_TYPE_DISCOVERY;
-    memcpy(msg.data, "teste", 10);
-
+    espnow_msg_t msg = get_discovery_message(discovery_counter, "teste");
     xQueueSend(tx_queue, &msg, 0);
-
     vTaskDelay(pdMS_TO_TICKS(3000));
-  }
-}
-
-/* ===================== BUTTON TASK ===================== */
-
-static void button_task(void *arg) {
-  int last = 1;
-
-  while (1) {
-    int cur = gpio_get_level(BUTTON_GPIO);
-
-    if (last == 1 && cur == 0) { // button pressed
-      espnow_msg_t msg = {0};
-      data_t payload = {0};
-      memcpy(msg.origin_mac, my_mac, 6);
-      memcpy(msg.src_mac, my_mac, 6);
-      //   msg.msg_id = alarm_counter++;
-      uint64_t msg_id = ((uint64_t)esp_random() << 32) | esp_random();
-      // msg.msg_id = alarm_counter++;
-      msg.msg_id = msg_id;
-      msg.ttl = DEFAULT_TTL;
-      msg.type = MSG_TYPE_DATA;
-      msg.is_root = false;
-      msg.forwarded = false;
-
-      payload.event_id = alarm_counter++;
-      payload.alarm = true;
-      strcpy(payload.name, "door_alarm_buttons");
-
-      memcpy(payload.origin_mac, my_mac, 6);
-
-      char *json = data_msg_to_json(&payload);
-
-      strncpy(msg.data, json, sizeof(msg.data) - 1);
-      msg.data[sizeof(msg.data) - 1] = '\0';
-
-      free(json);
-
-      xQueueSend(tx_queue, &msg, 0);
-      blink_led(2, 80);
-    }
-
-    last = cur;
-    vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
 
@@ -507,17 +391,6 @@ static void espnow_init(void) {
   memcpy(b.peer_addr, ESPNOW_BROADCAST_MAC, 6);
   b.ifidx = WIFI_IF_STA;
   esp_now_add_peer(&b);
-}
-
-static void gpio_init_all(void) {
-  gpio_config_t led = {.pin_bit_mask = 1ULL << LED_GPIO,
-                       .mode = GPIO_MODE_OUTPUT};
-  gpio_config(&led);
-
-  gpio_config_t btn = {.pin_bit_mask = 1ULL << BUTTON_GPIO,
-                       .mode = GPIO_MODE_INPUT,
-                       .pull_up_en = GPIO_PULLUP_ENABLE};
-  gpio_config(&btn);
 }
 
 static void info_task(void *arg) {
@@ -558,31 +431,6 @@ static void info_task(void *arg) {
   }
 }
 
-static void ping_peer_devices_task(void *arg) {
-
-  while (1) {
-    for (uint8_t i = 0; i < MAX_PEERS; i++) {
-      if (!peers[i].active)
-        continue;
-
-      espnow_msg_t msg = {0};
-
-      memcpy(msg.origin_mac, my_mac, 6);
-      memcpy(msg.dest_mac, peers[i].mac, 6);
-      memcpy(msg.src_mac, my_mac, 6);
-
-      msg.msg_id = ping_counter++;
-      msg.ttl = DEFAULT_TTL;
-      msg.type = MSG_TYPE_PING;
-      msg.forwarded = false;
-
-      xQueueSend(tx_queue, &msg, 0);
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(30000));
-  }
-}
-
 /* ===================== PERIODIC SEND TASK ===================== */
 static void periodic_send_task(void *arg) {
   while (1) {
@@ -615,6 +463,22 @@ static void periodic_send_task(void *arg) {
     vTaskDelay(pdMS_TO_TICKS(5000)); // wait 5 seconds
   }
 }
+
+void gpios_event_task(void *arg) {
+  system_event_t event;
+  while (1) {
+    if (event_bus_get(&event)) { // blocking
+      switch (event) {
+      case EVENT_BUTTON_PRESSED: {
+        espnow_msg_t msg = get_alarm_message(); // your message
+        xQueueSend(tx_queue, &msg, pdMS_TO_TICKS(10));
+        break;
+      }
+        // add more events here if needed
+      }
+    }
+  }
+}
 /* ===================== MAIN ===================== */
 
 void run_now(void) {
@@ -623,7 +487,7 @@ void run_now(void) {
   rx_queue = xQueueCreate(32, sizeof(espnow_msg_t));
   tx_queue = xQueueCreate(32, sizeof(espnow_msg_t));
 
-  gpio_init_all();
+  // gpio_init_all();
   wifi_init();
   espnow_init();
 
@@ -631,12 +495,11 @@ void run_now(void) {
 
   xTaskCreate(espnow_rx_task, "rx", 4096, NULL, 5, NULL);
   xTaskCreate(espnow_tx_task, "tx", 4096, NULL, 5, NULL);
-  xTaskCreate(button_task, "button", 4096, NULL, 4, NULL);
+  xTaskCreate(gpios_event_task, "gpios_event_task", 4096, NULL, 5, NULL);
   xTaskCreate(discovery_task, "discovery", 2048, NULL, 3, NULL);
   xTaskCreate(info_task, "info", 4096, NULL, 3, NULL);
   //   xTaskCreate(periodic_send_task, "periodic_send", 2048, NULL, 4, NULL);
   xTaskCreate(peer_liveness_task, "peer_liveness", 2048, NULL, 2, NULL);
-  xTaskCreate(ping_peer_devices_task, "ping", 4096, NULL, 3, NULL);
 
   ESP_LOGI(TAG, "ESP-NOW MESH READY");
 }

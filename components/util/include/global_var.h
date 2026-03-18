@@ -3,6 +3,8 @@
 #include "peer_types.h"
 #include <stdint.h>
 
+#define DEFAULT_TTL 10
+
 extern cache_entry_t cache[CACHE_SIZE];
 extern peer_t peers[MAX_PEERS];
 extern uint8_t my_mac[6];

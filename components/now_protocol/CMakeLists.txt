@@ -11,4 +11,6 @@ idf_component_register(
         structure_types
         data_serialize
         util
+        message_handler
+        gpio_handler
 )

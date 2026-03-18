@@ -17,12 +17,6 @@ const char *msg_type_to_str(uint8_t type) {
   case MSG_TYPE_FWD:
     return "MSG_TYPE_FWD";
 
-  case MSG_TYPE_PING:
-    return "MSG_TYPE_PING";
-
-  case MSG_TYPE_PONG:
-    return "MSG_TYPE_PONG";
-
   default:
     return "MSG_UNKNOWN";
   }
