@@ -18,7 +18,10 @@ espnow_msg_t get_alarm_message() {
   payload.alarm = true;
   strcpy(payload.name, "door_alarm_buttons");
 
+  // memcpy(payload.origin_mac, my_mac, 6);
+  memcpy(payload.src_mac, my_mac, 6);
   memcpy(payload.origin_mac, my_mac, 6);
+  memcpy(payload.dest_mac, ZEROS_MAC, 6);
 
   char *json = data_msg_to_json(&payload);
 

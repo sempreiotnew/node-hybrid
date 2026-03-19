@@ -61,6 +61,7 @@ char *data_msg_to_json(const data_t *data) {
   cJSON *root = cJSON_CreateObject();
 
   // MAC addresses
+  json_add_mac(root, "src_mac", data->src_mac);
   json_add_mac(root, "dest_mac", data->dest_mac);
   json_add_mac(root, "origin_mac", data->origin_mac);
 

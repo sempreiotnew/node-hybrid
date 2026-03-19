@@ -33,6 +33,7 @@ typedef struct {
   uint32_t event_id;
   bool alarm;
   char name[32];
+  uint8_t src_mac[6];
   uint8_t dest_mac[6];
   uint8_t origin_mac[6];
 } data_t;

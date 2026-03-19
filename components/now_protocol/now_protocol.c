@@ -251,10 +251,6 @@ static void espnow_rx_task(void *arg) {
       continue;
     }
 
-    if (msg.type == MSG_TYPE_DISCOVERY) {
-      add_peer(msg.src_mac);
-    }
-
     if (msg.type != MSG_TYPE_ACK) {
       if (msg_seen(&msg)) {
         ESP_LOGI(TAG, "DROPPING MESSAGE %lu", msg.msg_id);
@@ -266,6 +262,11 @@ static void espnow_rx_task(void *arg) {
       log_msg("RX", &msg);
 
     switch (msg.type) {
+
+    case MSG_TYPE_DISCOVERY:
+      add_peer(msg.src_mac);
+      break;
+
     case MSG_TYPE_ACK: {
       memset(msg.data, 0, sizeof(msg.data));
       break;
@@ -282,12 +283,21 @@ static void espnow_rx_task(void *arg) {
       espnow_msg_t ack = get_ack_message(msg);
       xQueueSend(tx_queue, &ack, 0);
 
-      forward(&msg);
+      uint8_t final_destiny[6];
+      get_dest_mac_from_json(msg.data, final_destiny);
+      if (!mac_equal(final_destiny, my_mac)) {
+        forward(&msg);
+      }
+
       break;
     }
 
     case MSG_TYPE_INFO: {
-      forward(&msg);
+      uint8_t final_destiny[6];
+      get_dest_mac_from_json(msg.data, final_destiny);
+      if (!mac_equal(final_destiny, my_mac)) {
+        forward(&msg);
+      }
       break;
     }
 
@@ -337,6 +347,7 @@ static void espnow_tx_task(void *arg) {
 
         } else {
 
+          memcpy(msg.src_mac, my_mac, 6);
           char *json = espnow_msg_to_json_info(&msg);
           strncpy(msg.data, json, sizeof(msg.data) - 1);
           msg.data[sizeof(msg.data) - 1] = '\0';
@@ -399,6 +410,7 @@ static void info_task(void *arg) {
     espnow_msg_t msg = {0};
 
     memcpy(msg.origin_mac, my_mac, 6);
+    memcpy(msg.dest_mac, ZEROS_MAC, 6);
     memcpy(msg.src_mac, my_mac, 6);
 
     uint64_t msg_id = ((uint64_t)esp_random() << 32) | esp_random();
@@ -450,6 +462,7 @@ static void periodic_send_task(void *arg) {
     strcpy(payload.name, "door_alarm");
 
     memcpy(payload.origin_mac, my_mac, 6);
+    memcpy(payload.src_mac, my_mac, 6);
 
     char *json = data_msg_to_json(&payload);
 
@@ -498,7 +511,7 @@ void run_now(void) {
   xTaskCreate(gpios_event_task, "gpios_event_task", 4096, NULL, 5, NULL);
   xTaskCreate(discovery_task, "discovery", 2048, NULL, 3, NULL);
   xTaskCreate(info_task, "info", 4096, NULL, 3, NULL);
-  //   xTaskCreate(periodic_send_task, "periodic_send", 2048, NULL, 4, NULL);
+  // xTaskCreate(periodic_send_task, "periodic_send", 2048, NULL, 4, NULL);
   xTaskCreate(peer_liveness_task, "peer_liveness", 2048, NULL, 2, NULL);
 
   ESP_LOGI(TAG, "ESP-NOW MESH READY");
