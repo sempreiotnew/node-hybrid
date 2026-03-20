@@ -264,7 +264,9 @@ static void espnow_rx_task(void *arg) {
     switch (msg.type) {
 
     case MSG_TYPE_DISCOVERY:
-      add_peer(msg.src_mac);
+      if (msg.rssi >= -90) {
+        add_peer(msg.src_mac);
+      }
       break;
 
     case MSG_TYPE_ACK: {
