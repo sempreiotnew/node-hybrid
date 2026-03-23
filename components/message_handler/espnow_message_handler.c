@@ -13,6 +13,7 @@ espnow_msg_t get_alarm_message() {
   msg.type = MSG_TYPE_DATA;
   msg.is_root = false;
   msg.forwarded = false;
+  msg.hop_count = 0;
 
   payload.event_id = msg_id;
   payload.alarm = true;
@@ -23,12 +24,16 @@ espnow_msg_t get_alarm_message() {
   memcpy(payload.origin_mac, my_mac, 6);
   memcpy(payload.dest_mac, ZEROS_MAC, 6);
 
-  char *json = data_msg_to_json(&payload);
+  // char *json = data_msg_to_json(&payload);
 
-  strncpy(msg.data, json, sizeof(msg.data) - 1);
+  // strncpy(msg.data, json, sizeof(msg.data) - 1);
+  // msg.data[sizeof(msg.data) - 1] = '\0';
+
+  data_msg_to_json(&payload, buffer, sizeof(buffer));
+
+  strncpy(msg.data, buffer, sizeof(msg.data) - 1);
   msg.data[sizeof(msg.data) - 1] = '\0';
-
-  free(json);
+  // free(json);
 
   return msg;
 }
@@ -41,6 +46,7 @@ espnow_msg_t get_discovery_message(uint32_t counter, char *data) {
   msg.msg_id = counter;
   msg.ttl = DEFAULT_TTL;
   msg.type = MSG_TYPE_DISCOVERY;
+  msg.hop_count = 0;
   memcpy(msg.data, data, 10);
 
   return msg;
@@ -54,6 +60,8 @@ espnow_msg_t get_ack_message(espnow_msg_t msg) {
   memcpy(ack.dest_mac, msg.src_mac, 6);
   ack.msg_id = msg.msg_id;
   ack.type = MSG_TYPE_ACK;
+  ack.ttl = DEFAULT_TTL;
+  ack.hop_count = 0;
 
   return ack;
 }

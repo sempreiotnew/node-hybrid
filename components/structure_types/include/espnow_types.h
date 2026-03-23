@@ -4,6 +4,7 @@
 
 #define DATA_SIZE 512
 #define MAX_PEERS 10
+#define MAX_HOPS 50
 
 typedef enum {
   MSG_TYPE_DISCOVERY = 0x01,
@@ -26,6 +27,8 @@ typedef struct {
   bool forwarded;
   uint8_t peer_count;
   uint8_t peer_macs[MAX_PEERS][6];
+  uint8_t hop_count;
+  uint8_t hops[MAX_HOPS][6];
 
 } __attribute__((packed)) espnow_msg_t;
 

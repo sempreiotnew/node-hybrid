@@ -45,6 +45,17 @@ static bool led = false;
 #define PEER_TIMEOUT_MS 20000
 #define PEER_CHECK_INTERVAL_MS 5000
 
+static void send_info();
+
+static bool already_in_path(espnow_msg_t *msg, uint8_t *mac) {
+  for (int i = 0; i < msg->hop_count; i++) {
+    if (mac_equal(msg->hops[i], mac)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static void update_peer_last_seen(const uint8_t *mac) {
   for (int i = 0; i < MAX_PEERS; i++) {
     if (peers[i].active && mac_equal(peers[i].mac, mac)) {
@@ -70,6 +81,7 @@ static void peer_liveness_task(void *arg) {
                  peers[i].mac[3], peers[i].mac[4], peers[i].mac[5]);
 
         peers[i].active = false;
+        send_info();
       }
     }
 
@@ -77,13 +89,45 @@ static void peer_liveness_task(void *arg) {
   }
 }
 
+// static void log_msg(const char *prefix, const espnow_msg_t *m) {
+//   ESP_LOGI(TAG,
+//            "%s forwarded=%s is_root=%s"
+//            " type=%s id=%u ttl=%u rssi=%d "
+//            "src=%02X:%02X:%02X:%02X:%02X:%02X "
+//            "dest=%02X:%02X:%02X:%02X:%02X:%02X "
+//            "origin=%02X:%02X:%02X:%02X:%02X:%02X "
+//            "data=%s",
+//            prefix, m->forwarded ? "true" : "false",
+//            m->is_root ? "true" : "false", msg_type_to_str(m->type),
+//            m->msg_id, m->ttl, m->rssi, m->src_mac[0], m->src_mac[1],
+//            m->src_mac[2], m->src_mac[3], m->src_mac[4], m->src_mac[5],
+//            m->dest_mac[0], m->dest_mac[1], m->dest_mac[2], m->dest_mac[3],
+//            m->dest_mac[4], m->dest_mac[5], m->origin_mac[0],
+//            m->origin_mac[1], m->origin_mac[2], m->origin_mac[3],
+//            m->origin_mac[4], m->origin_mac[5], m->data[0] ? m->data : "{}");
+//            // show {} if no data
+// }
+
 static void log_msg(const char *prefix, const espnow_msg_t *m) {
+  char hops_str[64] = {0}; // smaller buffer
+  int offset = 0;
+
+  for (int i = 0; i < m->hop_count; i++) {
+    offset += snprintf(hops_str + offset, sizeof(hops_str) - offset, "%02X%s",
+                       m->hops[i][5], // only last byte
+                       (i < m->hop_count - 1) ? ">" : "");
+
+    if (offset >= sizeof(hops_str))
+      break;
+  }
+
   ESP_LOGI(TAG,
            "%s forwarded=%s is_root=%s"
            " type=%s id=%u ttl=%u rssi=%d "
            "src=%02X:%02X:%02X:%02X:%02X:%02X "
            "dest=%02X:%02X:%02X:%02X:%02X:%02X "
            "origin=%02X:%02X:%02X:%02X:%02X:%02X "
+           "hops=%u [%s] "
            "data=%s",
            prefix, m->forwarded ? "true" : "false",
            m->is_root ? "true" : "false", msg_type_to_str(m->type), m->msg_id,
@@ -91,8 +135,8 @@ static void log_msg(const char *prefix, const espnow_msg_t *m) {
            m->src_mac[3], m->src_mac[4], m->src_mac[5], m->dest_mac[0],
            m->dest_mac[1], m->dest_mac[2], m->dest_mac[3], m->dest_mac[4],
            m->dest_mac[5], m->origin_mac[0], m->origin_mac[1], m->origin_mac[2],
-           m->origin_mac[3], m->origin_mac[4], m->origin_mac[5],
-           m->data[0] ? m->data : "{}"); // show {} if no data
+           m->origin_mac[3], m->origin_mac[4], m->origin_mac[5], m->hop_count,
+           hops_str, m->data[0] ? m->data : "{}");
 }
 /* ===================== DEDUP ===================== */
 
@@ -207,6 +251,11 @@ void forward(espnow_msg_t *msg) {
   fwd.forwarded = true;
   memcpy(fwd.src_mac, my_mac, 6);
 
+  if (fwd.hop_count < MAX_HOPS) {
+    memcpy(fwd.hops[fwd.hop_count], my_mac, 6);
+    fwd.hop_count++;
+  }
+
   for (int i = 0; i < MAX_PEERS; i++) {
     if (!peers[i].active)
       continue;
@@ -214,6 +263,9 @@ void forward(espnow_msg_t *msg) {
     // avoid sending back to the node that sent it
     if (mac_equal(peers[i].mac, msg->src_mac))
       continue;
+
+    if (already_in_path(msg, peers[i].mac))
+      continue; // 🔥 THIS FIXES LOOPS
 
     memcpy(fwd.dest_mac, peers[i].mac, 6);
 
@@ -251,9 +303,9 @@ static void espnow_rx_task(void *arg) {
       continue;
     }
 
-    if (msg.type != MSG_TYPE_ACK) {
+    if (msg.type != MSG_TYPE_DISCOVERY) {
       if (msg_seen(&msg)) {
-        ESP_LOGI(TAG, "DROPPING MESSAGE %lu", msg.msg_id);
+        // log_msg("DROP", &msg);
         continue;
       }
     }
@@ -270,20 +322,24 @@ static void espnow_rx_task(void *arg) {
       break;
 
     case MSG_TYPE_ACK: {
-      memset(msg.data, 0, sizeof(msg.data));
+      forward(&msg);
       break;
     }
 
     case MSG_TYPE_DATA: {
       if (msg.is_root) {
-        led = !led;
-        turn_on_off_led(led);
+        data_t data = {0};
+        json_to_data(msg.data, &data);
+        turn_on_off_led(data.alarm);
+        espnow_msg_t ack = get_ack_message(msg);
+        xQueueSend(tx_queue, &ack, 0);
       } else {
         blink_led(1, 40);
       }
-      // Send ACK back to sender
-      espnow_msg_t ack = get_ack_message(msg);
-      xQueueSend(tx_queue, &ack, 0);
+
+      // // Send ACK back to sender
+      // espnow_msg_t ack = get_ack_message(msg);
+      // xQueueSend(tx_queue, &ack, 0);
 
       uint8_t final_destiny[6];
       get_dest_mac_from_json(msg.data, final_destiny);
@@ -408,41 +464,41 @@ static void espnow_init(void) {
 
 static void info_task(void *arg) {
   while (1) {
-
-    espnow_msg_t msg = {0};
-
-    memcpy(msg.origin_mac, my_mac, 6);
-    memcpy(msg.dest_mac, ZEROS_MAC, 6);
-    memcpy(msg.src_mac, my_mac, 6);
-
-    uint64_t msg_id = ((uint64_t)esp_random() << 32) | esp_random();
-    msg.msg_id = msg_id;
-
-    msg.ttl = DEFAULT_TTL;
-    msg.type = MSG_TYPE_INFO;
-    msg.forwarded = false;
-
-    uint8_t count = 0;
-
-    for (int i = 0; i < MAX_PEERS; i++) {
-      //   if (!peers[i].active)
-      //     continue;
-
-      memcpy(msg.peer_macs[count], peers[i].mac, 6);
-      count++;
-
-      if (count >= 10)
-        break;
-    }
-
-    msg.peer_count = count;
-
-    // ESP_LOGI(TAG, "INFO → sending %d peers", count);
-
-    xQueueSend(tx_queue, &msg, 0);
-
+    send_info();
     vTaskDelay(pdMS_TO_TICKS(30000));
   }
+}
+
+static void send_info() {
+  espnow_msg_t msg = {0};
+
+  memcpy(msg.origin_mac, my_mac, 6);
+  memcpy(msg.dest_mac, ZEROS_MAC, 6);
+  memcpy(msg.src_mac, my_mac, 6);
+
+  uint64_t msg_id = ((uint64_t)esp_random() << 32) | esp_random();
+  msg.msg_id = msg_id;
+
+  msg.ttl = DEFAULT_TTL;
+  msg.type = MSG_TYPE_INFO;
+  msg.forwarded = false;
+
+  uint8_t count = 0;
+
+  for (int i = 0; i < MAX_PEERS; i++) {
+    //   if (!peers[i].active)
+    //     continue;
+
+    memcpy(msg.peer_macs[count], peers[i].mac, 6);
+    count++;
+
+    if (count >= 10)
+      break;
+  }
+
+  msg.peer_count = count;
+
+  xQueueSend(tx_queue, &msg, 0);
 }
 
 /* ===================== PERIODIC SEND TASK ===================== */
@@ -466,12 +522,12 @@ static void periodic_send_task(void *arg) {
     memcpy(payload.origin_mac, my_mac, 6);
     memcpy(payload.src_mac, my_mac, 6);
 
-    char *json = data_msg_to_json(&payload);
+    data_msg_to_json(&payload, buffer, sizeof(buffer));
 
-    strncpy(msg.data, json, sizeof(msg.data) - 1);
+    strncpy(msg.data, buffer, sizeof(msg.data) - 1);
     msg.data[sizeof(msg.data) - 1] = '\0';
 
-    free(json);
+    // free(json);
 
     xQueueSend(tx_queue, &msg, 0);
 
@@ -508,13 +564,15 @@ void run_now(void) {
 
   esp_wifi_get_mac(WIFI_IF_STA, my_mac);
 
-  xTaskCreate(espnow_rx_task, "rx", 4096, NULL, 5, NULL);
+  xTaskCreate(espnow_rx_task, "rx", 8192, NULL, 5, NULL);
   xTaskCreate(espnow_tx_task, "tx", 4096, NULL, 5, NULL);
   xTaskCreate(gpios_event_task, "gpios_event_task", 4096, NULL, 5, NULL);
   xTaskCreate(discovery_task, "discovery", 2048, NULL, 3, NULL);
   xTaskCreate(info_task, "info", 4096, NULL, 3, NULL);
-  // xTaskCreate(periodic_send_task, "periodic_send", 2048, NULL, 4, NULL);
+
+  xTaskCreate(periodic_send_task, "periodic_send", 2048, NULL, 4, NULL);
   xTaskCreate(peer_liveness_task, "peer_liveness", 2048, NULL, 2, NULL);
 
+  send_info();
   ESP_LOGI(TAG, "ESP-NOW MESH READY");
 }
